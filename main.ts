@@ -1,26 +1,41 @@
 // "The World in One Day" — a one-page broadsheet that sums up the world news
 // of Thursday 3 December 2026 in a single 1024x1024 image.
 //
-// The program is a small procedural newspaper press: it lays out a masthead
-// with the date as the largest text on the page, one lead story with a drawn
-// scene, six illustrated story panels, a briefs strip and a sources line.
-// All rendering is done with the Node standard library only (see src/), with
-// no clocks and no randomness, so two runs write byte-identical PNG files.
+// The layout copies the grammar of the reference edition the reader asked
+// for: a giant date, a strip of the day's key numbers, a region strip, a
+// UTC timeline, ten numbered story panels with verification badges, a
+// world map with numbered pins, a numbered "also on" list, and a DATE
+// CHECK box that names what was deliberately left out and why.
 //
-// The news itself lives in src/news.ts as a separate data block: refreshing
-// the stories for the final news cycle means editing that one file.
+// All rendering is done with the Node standard library only (see src/),
+// with no clocks and no randomness, so two runs write byte-identical PNG
+// files. The news itself lives in src/news.ts as a separate data block:
+// refreshing the stories means editing that one file.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Canvas, encodePNG, rgb, type RGB } from './src/draw.ts';
 import { drawText, drawWrapped, measure } from './src/font.ts';
-import { SCENES } from './src/scenes.ts';
-import { BRIEFS, LEAD, LEAD_SUB, MASTHEAD, PANELS_BOTTOM, PANELS_TOP, SOURCES_LINE, type Story } from './src/news.ts';
+import { SCENES, drawWorldMap } from './src/scenes.ts';
+import {
+  ALSO,
+  DATE_CHECK,
+  HEADER,
+  REGIONS,
+  ROW_A,
+  ROW_B,
+  ROW_C,
+  STATS,
+  TIMELINE,
+  type Badge,
+  type PanelStory,
+} from './src/news.ts';
 
 const W = 1024;
 const H = 1024;
 const M = 30; // page margin
 const RIGHT = W - M;
+const CW = RIGHT - M; // content width
 
 const PAPER = rgb(246, 241, 227);
 const PANEL_BG = rgb(255, 253, 244);
@@ -29,6 +44,14 @@ const NAVY = rgb(16, 42, 86);
 const RED = rgb(178, 32, 32);
 const MUTED = rgb(102, 100, 92);
 const WHITE = rgb(252, 252, 248);
+const BAND = rgb(238, 231, 212);
+
+const BADGE_COLORS: Record<Badge, RGB> = {
+  CONFIRMED: rgb(30, 118, 50),
+  REPORTED: rgb(190, 110, 20),
+  CLAIM: rgb(178, 32, 32),
+  OFFICIAL: rgb(16, 42, 86),
+};
 
 function hline(cv: Canvas, x1: number, x2: number, y: number, w: number, c: RGB): void {
   cv.rect(x1, y - w / 2, x2 - x1, w, c);
@@ -49,102 +72,226 @@ function box(cv: Canvas, x: number, y: number, w: number, h: number, lw: number,
   );
 }
 
-/** Red tag chip with white label; returns the chip width. */
-function tagChip(cv: Canvas, x: number, y: number, text: string): number {
-  const w = measure(text, 13.5, 0.5) + 18;
-  cv.rect(x, y, w, 23, RED);
-  drawText(cv, text, x + 9, y + 5, { size: 13.5, weight: 2.5, color: WHITE, tracking: 0.5 });
-  return w;
-}
-
-function dateline(cv: Canvas, y: number, text: string): void {
-  drawText(cv, text, RIGHT - 14, y + 4, { size: 14.5, weight: 2.4, color: NAVY, align: 'right' });
-}
-
 function panelFrame(cv: Canvas, x: number, y: number, w: number, h: number): void {
   cv.rect(x, y, w, h, PANEL_BG);
   box(cv, x, y, w, h, 2, INK);
 }
 
-function sceneBox(cv: Canvas, story: Story, x: number, y: number, w: number, h: number): void {
-  const draw = SCENES[story.scene];
+/** Red disc with the panel number, drawn over scenes and bars. */
+function numBadge(cv: Canvas, cx: number, cy: number, r: number, n: number): void {
+  cv.circle(cx, cy, r + 1.6, PAPER);
+  cv.circle(cx, cy, r, RED);
+  const s = n >= 10 ? r * 1.05 : r * 1.25;
+  drawText(cv, String(n), cx, cy - s / 2 - 0.5, { size: s, weight: 3, color: WHITE, align: 'center' });
+}
+
+/** Verification badge chip, right-aligned at (rightX, y). Returns its width. */
+function badgeChip(cv: Canvas, rightX: number, y: number, badge: Badge, h: number, size: number): number {
+  const w = measure(badge, size, 0.4) + 13;
+  cv.rect(rightX - w, y, w, h, BADGE_COLORS[badge]);
+  drawText(cv, badge, rightX - w + 6.5, y + (h - size) / 2 - 0.5, {
+    size,
+    weight: 2.6,
+    color: WHITE,
+    tracking: 0.4,
+  });
+  return w;
+}
+
+function cityField(s: PanelStory): string {
+  return s.dateline.split(',')[0] + ' · ' + s.field;
+}
+
+function sceneBox(cv: Canvas, story: PanelStory, x: number, y: number, w: number, h: number): void {
+  const draw = story.scene ? SCENES[story.scene] : undefined;
   cv.setClip(x, y, w, h);
   if (draw) draw(cv, { x, y, w, h });
   cv.clearClip();
   box(cv, x, y, w, h, 1.6, INK);
 }
 
-// ---- masthead ----------------------------------------------------------------
+// ---- header -------------------------------------------------------------------
 
-function masthead(cv: Canvas): void {
-  drawText(cv, MASTHEAD.kicker, W / 2, 34, { size: 15, weight: 2.2, color: RED, align: 'center', tracking: 3 });
-  drawText(cv, MASTHEAD.weekday, W / 2, 57, { size: 27, weight: 3.2, color: NAVY, align: 'center', tracking: 12 });
-  drawText(cv, MASTHEAD.dateLine, W / 2, 90, { size: 76, weight: 8, color: INK, align: 'center', tracking: 1 });
-  hline(cv, M, RIGHT, 180, 4.5, INK);
-  hline(cv, M, RIGHT, 189, 1.6, INK);
-  drawText(cv, MASTHEAD.strap, W / 2, 198, { size: 15.5, weight: 2.2, color: MUTED, align: 'center', tracking: 0.5 });
+function header(cv: Canvas): void {
+  drawText(cv, HEADER.title, M, 32, { size: 16, weight: 3.4, color: INK, tracking: 1 });
+  drawText(cv, HEADER.stats, RIGHT, 37, { size: 10.5, weight: 2.2, color: rgb(70, 68, 60), align: 'right' });
+  hline(cv, M, RIGHT, 56, 3, INK);
+  hline(cv, M, RIGHT, 61.5, 1, INK);
+  drawText(cv, HEADER.dateLine, M, 70, { size: 74, weight: 8, color: INK, tracking: 1 });
+  drawText(cv, HEADER.strap, M, 152, { size: 13, weight: 2.4, color: RED, tracking: 0.3 });
+  hline(cv, M, RIGHT, 172, 2, INK);
 }
 
-// ---- lead story ----------------------------------------------------------------
+// ---- stat strip -----------------------------------------------------------------
 
-function lead(cv: Canvas): void {
-  const y = 224;
-  const h = 284;
-  panelFrame(cv, M, y, RIGHT - M, h);
-  tagChip(cv, M + 14, y + 12, LEAD.tag);
-  dateline(cv, y + 12, LEAD.dateline);
-  // scene with a caption bar (the Kharkiv brief rides on the picture)
-  const sx = M + 14;
-  const sy = y + 46;
-  const sw = 336;
-  const sh = h - 60;
-  sceneBox(cv, LEAD, sx, sy, sw, sh);
-  cv.rect(sx, sy + sh - 26, sw, 26, rgb(10, 10, 16), 0.82);
-  drawText(cv, LEAD_SUB, sx + sw / 2, sy + sh - 20, { size: 13, weight: 2.3, color: WHITE, align: 'center' });
-  // headline + summary
-  const tx = sx + sw + 18;
-  const tw = RIGHT - 14 - tx;
-  drawWrapped(cv, LEAD.headline, tx, y + 44, tw, { size: 40, weight: 4.8, color: NAVY, lineHeight: 50 });
-  drawWrapped(cv, LEAD.summary, tx, y + 152, tw, { size: 17.5, weight: 2.1, color: INK, lineHeight: 23 });
-}
-
-// ---- story panels ----------------------------------------------------------------
-
-/** Top row: scene strip on top, headline and summary below. */
-function panelTop(cv: Canvas, story: Story, x: number, y: number, w: number, h: number): void {
-  panelFrame(cv, x, y, w, h);
-  tagChip(cv, x + 10, y + 10, story.tag);
-  drawText(cv, story.dateline, x + w - 10, y + 14, { size: 12, weight: 2.2, color: NAVY, align: 'right' });
-  sceneBox(cv, story, x + 10, y + 40, w - 20, 76);
-  drawWrapped(cv, story.headline, x + 12, y + 124, w - 24, { size: 21, weight: 3, color: NAVY, lineHeight: 26, maxLines: 2 });
-  drawWrapped(cv, story.summary, x + 12, y + 180, w - 24, { size: 15, weight: 2, color: INK, lineHeight: 19.5, maxLines: 3 });
-}
-
-/** Bottom row: scene on the left, text on the right. */
-function panelSide(cv: Canvas, story: Story, x: number, y: number, w: number, h: number): void {
-  panelFrame(cv, x, y, w, h);
-  sceneBox(cv, story, x + 10, y + 10, 96, h - 20);
-  const tx = x + 118;
-  const tw = x + w - 12 - tx;
-  drawText(cv, story.tag, tx, y + 12, { size: 12.5, weight: 2.5, color: RED, tracking: 0.5 });
-  drawWrapped(cv, story.headline, tx, y + 34, tw, { size: 18, weight: 2.9, color: NAVY, lineHeight: 22.5, maxLines: 3 });
-  drawWrapped(cv, story.summary, tx, y + 106, tw, { size: 14, weight: 2, color: INK, lineHeight: 17.5, maxLines: 2 });
-}
-
-// ---- briefs + footer -------------------------------------------------------------
-
-function briefs(cv: Canvas): void {
-  hline(cv, M, RIGHT, 930, 2, INK);
-  const colW = (RIGHT - M - 24) / 2;
-  BRIEFS.forEach((b, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const x = M + col * (colW + 24);
-    const y = 940 + row * 24;
-    cv.rect(x, y + 3, 8, 8, RED);
-    drawText(cv, b, x + 16, y, { size: 13.5, weight: 2.4, color: INK });
+function statStrip(cv: Canvas): void {
+  const cellW = CW / STATS.length;
+  STATS.forEach((s, i) => {
+    const cx = M + cellW * (i + 0.5);
+    drawText(cv, s.num, cx, 182, { size: 25, weight: 3.6, color: INK, align: 'center' });
+    drawText(cv, s.cap, cx, 214, { size: 8.8, weight: 2.2, color: MUTED, align: 'center' });
+    if (i > 0) cv.rect(M + cellW * i - 0.75, 186, 1.5, 40, rgb(190, 184, 168));
   });
-  drawText(cv, SOURCES_LINE, W / 2, 994, { size: 11.5, weight: 1.9, color: MUTED, align: 'center', tracking: 0.5 });
+  hline(cv, M, RIGHT, 234, 1.6, INK);
+}
+
+// ---- region strip -----------------------------------------------------------------
+
+function regionStrip(cv: Canvas): void {
+  const y = 240;
+  const h = 22;
+  const total = REGIONS.reduce((a, r) => a + r.count, 0);
+  const base = 52;
+  const per = (CW - base * REGIONS.length) / total;
+  let x = M;
+  for (const r of REGIONS) {
+    const w = base + per * r.count;
+    cv.rect(x, y, w - 1.5, h, rgb(r.color[0], r.color[1], r.color[2]));
+    drawText(cv, `${r.name} ${r.count}`, x + w / 2 - 0.75, y + (h - 8.6) / 2 - 0.5, {
+      size: 8.6,
+      weight: 2.4,
+      color: WHITE,
+      align: 'center',
+    });
+    x += w;
+  }
+}
+
+// ---- timeline strip -----------------------------------------------------------------
+
+function timelineStrip(cv: Canvas): void {
+  const y = 267;
+  const h = 21;
+  cv.rect(M, y, CW, h, BAND);
+  let x = M + 8;
+  drawText(cv, 'THURSDAY IN UTC', x, y + (h - 10) / 2 - 0.5, { size: 10, weight: 2.8, color: NAVY });
+  x += measure('THURSDAY IN UTC', 10) + 16;
+  TIMELINE.forEach((t, i) => {
+    if (i > 0) {
+      drawText(cv, '·', x, y + (h - 10) / 2 - 0.5, { size: 10, weight: 2.4, color: MUTED });
+      x += measure('·', 10) + 10;
+    }
+    drawText(cv, t.time, x, y + (h - 10) / 2 - 0.5, { size: 10, weight: 2.8, color: RED });
+    x += measure(t.time, 10) + 5;
+    drawText(cv, t.text, x, y + (h - 10) / 2 - 0.5, { size: 10, weight: 2.2, color: INK });
+    x += measure(t.text, 10) + 10;
+  });
+}
+
+// ---- Row A: wide pictured panels -----------------------------------------------------------------
+
+function panelA(cv: Canvas, s: PanelStory, x: number, y: number, w: number, h: number): void {
+  panelFrame(cv, x, y, w, h);
+  const sx = x + 9;
+  const sy = y + 9;
+  const sw = w - 18;
+  const sh = 66;
+  sceneBox(cv, s, sx, sy, sw, sh);
+  cv.rect(sx, sy + sh - 17, sw, 17, INK, 0.88);
+  drawText(cv, s.bar, sx + sw / 2, sy + sh - 17 + 3, { size: 11.5, weight: 2.8, color: WHITE, align: 'center' });
+  numBadge(cv, x + 18, y + 18, 11, s.n);
+  drawText(cv, cityField(s), x + 10, y + 84, { size: 9.8, weight: 2.6, color: NAVY });
+  badgeChip(cv, x + w - 10, y + 82, s.badge, 16, 9.2);
+  drawWrapped(cv, s.headline, x + 10, y + 102, w - 20, { size: 17, weight: 3.4, color: NAVY, lineHeight: 21, maxLines: 2 });
+  drawWrapped(cv, s.summary, x + 10, y + 150, w - 20, { size: 10.2, weight: 2, color: INK, lineHeight: 12.8, maxLines: 2 });
+  if (s.why) {
+    const pre = 'WHY IT MATTERS ';
+    drawText(cv, pre, x + 10, y + 182, { size: 8.8, weight: 2.8, color: RED });
+    drawText(cv, s.why.toUpperCase(), x + 10 + measure(pre, 8.8), y + 182, { size: 8.8, weight: 2.2, color: RED });
+  }
+  drawText(cv, s.source, x + 10, y + 195, { size: 8.2, weight: 2, color: MUTED });
+}
+
+// ---- Rows B/C: text panels with a mini-bar -----------------------------------------------------------------
+
+function panelB(cv: Canvas, s: PanelStory, x: number, y: number, w: number, h: number): void {
+  panelFrame(cv, x, y, w, h);
+  cv.rect(x, y, w, 20, NAVY);
+  drawText(cv, s.bar, x + w / 2, y + 4.5, { size: 10.8, weight: 2.6, color: WHITE, align: 'center' });
+  numBadge(cv, x + 11, y + 10, 9.5, s.n);
+  drawText(cv, cityField(s), x + 10, y + 27, { size: 9, weight: 2.5, color: NAVY });
+  badgeChip(cv, x + w - 10, y + 25, s.badge, 15, 8.2);
+  drawWrapped(cv, s.headline, x + 10, y + 44, w - 20, { size: 13.8, weight: 3.2, color: NAVY, lineHeight: 17, maxLines: 3 });
+  drawWrapped(cv, s.summary, x + 10, y + 84, w - 20, { size: 9.7, weight: 2, color: INK, lineHeight: 12.2, maxLines: 3 });
+  drawText(cv, s.source, x + 10, y + 126, { size: 8, weight: 2, color: MUTED });
+}
+
+// ---- Row C pictured panel (Clipper) -----------------------------------------------------------------
+
+function panelCScene(cv: Canvas, s: PanelStory, x: number, y: number, w: number, h: number): void {
+  panelFrame(cv, x, y, w, h);
+  const sx = x + 9;
+  const sy = y + 9;
+  const sw = w - 18;
+  const sh = 38;
+  sceneBox(cv, s, sx, sy, sw, sh);
+  cv.rect(sx, sy + sh - 14, sw, 14, INK, 0.88);
+  drawText(cv, s.bar, sx + sw / 2, sy + sh - 14 + 2.5, { size: 9.5, weight: 2.6, color: WHITE, align: 'center' });
+  numBadge(cv, x + 15, y + 15, 9, s.n);
+  drawText(cv, cityField(s), x + 10, y + 55, { size: 9, weight: 2.5, color: NAVY });
+  badgeChip(cv, x + w - 10, y + 53, s.badge, 15, 8.2);
+  drawWrapped(cv, s.headline, x + 10, y + 71, w - 20, { size: 12.8, weight: 3.2, color: NAVY, lineHeight: 16, maxLines: 2 });
+  drawWrapped(cv, s.summary, x + 10, y + 105, w - 20, { size: 9.4, weight: 2, color: INK, lineHeight: 11.8, maxLines: 2 });
+  drawText(cv, s.source, x + 10, y + 132, { size: 7.8, weight: 2, color: MUTED });
+}
+
+// ---- Map panel -----------------------------------------------------------------
+
+const PIN_OFFSETS: Record<number, [number, number]> = {
+  6: [13, -8],
+  9: [14, 12],
+  10: [-14, 10],
+};
+
+function mapPanel(cv: Canvas, x: number, y: number, w: number, h: number): void {
+  panelFrame(cv, x, y, w, h);
+  cv.rect(x, y, w, 20, NAVY);
+  drawText(cv, 'WHERE IT HAPPENED', x + w / 2, y + 4.5, { size: 10.8, weight: 2.6, color: WHITE, align: 'center' });
+  const mb = { x: x + 9, y: y + 25, w: w - 18, h: 96 };
+  cv.rect(mb.x, mb.y, mb.w, mb.h, rgb(233, 226, 208));
+  const pins = [...ROW_A, ...ROW_B, ...ROW_C].map((s) => ({
+    n: s.n,
+    at: s.pin,
+    off: PIN_OFFSETS[s.n] ?? ([0, 0] as [number, number]),
+  }));
+  cv.setClip(mb.x, mb.y, mb.w, mb.h);
+  drawWorldMap(cv, mb, pins, INK, rgb(168, 156, 128), RED, WHITE);
+  cv.clearClip();
+  box(cv, mb.x, mb.y, mb.w, mb.h, 1.4, INK);
+  drawText(cv, 'PINS = PICTURED STORIES 1–10', x + w / 2, y + 128, { size: 7.8, weight: 2, color: MUTED, align: 'center' });
+}
+
+// ---- Also-on list -----------------------------------------------------------------
+
+function alsoOn(cv: Canvas): void {
+  const y = 815;
+  drawText(cv, 'ALSO ON THURSDAY 3 DECEMBER', M, y, { size: 12, weight: 3, color: INK });
+  const w1 = measure('ALSO ON THURSDAY 3 DECEMBER', 12);
+  drawText(cv, '— 18 MORE DATED STORIES', M + w1 + 8, y, { size: 12, weight: 2.6, color: RED });
+  hline(cv, M, RIGHT, 834, 1.6, INK);
+  const colW = (CW - 14) / 2;
+  const perCol = Math.ceil(ALSO.length / 2);
+  ALSO.forEach((item, i) => {
+    const col = Math.floor(i / perCol);
+    const row = i % perCol;
+    const cx = M + col * (colW + 14);
+    const yy = 842 + row * 11.6;
+    drawText(cv, String(item.n), cx, yy, { size: 9.6, weight: 3, color: RED });
+    drawText(cv, `${item.text} (${item.source})`, cx + 22, yy, { size: 9.6, weight: 2.1, color: INK });
+  });
+}
+
+// ---- Date check -----------------------------------------------------------------
+
+function dateCheck(cv: Canvas): void {
+  const y = 950;
+  const h = 50;
+  cv.rect(M, y, CW, h, PANEL_BG);
+  box(cv, M, y, CW, h, 1.6, INK);
+  cv.rect(M, y, 64, h, RED);
+  drawText(cv, 'DATE', M + 32, y + 9, { size: 12, weight: 3, color: WHITE, align: 'center' });
+  drawText(cv, 'CHECK', M + 32, y + 27, { size: 12, weight: 3, color: WHITE, align: 'center' });
+  drawWrapped(cv, DATE_CHECK, M + 74, y + 6, CW - 74 - 8, { size: 8.6, weight: 1.9, color: INK, lineHeight: 11.3, maxLines: 4 });
 }
 
 // ---- assemble ----------------------------------------------------------------------
@@ -153,12 +300,22 @@ function buildPoster(): Canvas {
   const cv = new Canvas(W, H, PAPER);
   box(cv, 14, 14, W - 28, H - 28, 3, INK);
   box(cv, 21, 21, W - 42, H - 42, 1.2, INK);
-  masthead(cv);
-  lead(cv);
-  const pw = (RIGHT - M - 28) / 3;
-  PANELS_TOP.forEach((s, i) => panelTop(cv, s, M + i * (pw + 14), 520, pw, 236));
-  PANELS_BOTTOM.forEach((s, i) => panelSide(cv, s, M + i * (pw + 14), 768, pw, 152));
-  briefs(cv);
+  header(cv);
+  statStrip(cv);
+  regionStrip(cv);
+  timelineStrip(cv);
+  const aw = (CW - 24) / 3;
+  ROW_A.forEach((s, i) => panelA(cv, s, M + i * (aw + 12), 294, aw, 206));
+  const bw = (CW - 30) / 4;
+  ROW_B.forEach((s, i) => panelB(cv, s, M + i * (bw + 10), 507, bw, 146));
+  ROW_C.forEach((s, i) => {
+    const x = M + i * (bw + 10);
+    if (s.scene) panelCScene(cv, s, x, 660, bw, 146);
+    else panelB(cv, s, x, 660, bw, 146);
+  });
+  mapPanel(cv, M + 3 * (bw + 10), 660, bw, 146);
+  alsoOn(cv);
+  dateCheck(cv);
   return cv;
 }
 
